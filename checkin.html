@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>เช็คอิน</title>
+  <script src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: Arial, sans-serif; background: #f0f4f8; padding: 20px; }
+    .card { max-width: 420px; margin: 0 auto; background: white; border-radius: 16px; padding: 24px; box-shadow: 0 4px 16px rgba(0,0,0,0.1); }
+    h1 { text-align: center; color: #06C755; margin-bottom: 16px; font-size: 20px; }
+    .info { background: #e3f2fd; border-radius: 10px; padding: 12px; margin-bottom: 14px; font-size: 14px; color: #1565c0; }
+    .loc-box { padding: 12px; border-radius: 10px; text-align: center; font-weight: bold; margin-bottom: 14px; font-size: 15px; line-height: 1.6; }
+    .checking { background: #fff3e0; color: #e65100; }
+    .ok { background: #e8f5e9; color: #2e7d32; }
+    .fail { background: #ffebee; color: #c62828; }
+    #preview { width: 100%; max-height: 220px; object-fit: cover; border-radius: 10px; display: none; margin-bottom: 12px; }
+    .btn { width: 100%; padding: 14px; border: none; border-radius: 10px; font-size: 17px; font-weight: bold; cursor: pointer; margin-bottom: 10px; }
+    .cam { background: #1976D2; color: white; }
+    .go { background: #06C755; color: white; }
+    .btn:disabled { background: #bbb; cursor: not-allowed; }
+    .result { background: #e8f5e9; border-radius: 10px; padding: 14px; text-align: center; color: #2e7d32; display: none; white-space: pre-line; line-height: 1.7; }
+  </style>
+</head>
+<body>
+<div class="card">
+  <h1>✅ เช็คอินเริ่มงาน</h1>
+  <div class="info">📍 ต้องอยู่ในรัศมี 10 เมตรจากสถานที่ทำงาน<br>📸 ต้องถ่ายรูปจากกล้องเท่านั้น</div>
+
+  <div class="loc-box checking" id="locBox">⏳ กำลังตรวจสอบตำแหน่ง GPS...</div>
+
+  <img id="preview" alt="รูปถ่าย">
+  <input type="file" id="fileInput" accept="image/*" capture="environment" style="display:none" onchange="gotPhoto(event)">
+
+  <button class="btn cam" id="camBtn" onclick="document.getElementById('fileInput').click()" disabled>📷 ถ่ายรูปยืนยัน</button>
+  <button class="btn go" id="goBtn" onclick="doCheckin()" disabled>✅ ยืนยันเช็คอิน</button>
+  <div class="result" id="result"></div>
+</div>
+
+<script>
+const API = 'วางAPPS_SCRIPT_URLที่นี่';
+const LIFF_ID = 'วางLIFF_CHECKIN_IDที่นี่';
+const LOCATIONS = [
+  { name: 'สำนักงานใหญ่ (Suntory PepsiCo)', lat: 13.7386976, lng: 100.7729222 },
+  { name: 'มินิออฟฟิศ ลาดพร้าว 114', lat: 13.7739575, lng: 100.6206307 }
+];
+const MAX_DIST = 10;
+
+let uid='', firstName='', lastName='', department='';
+let curLat=0, curLng=0, locName='', photoB64=null, locOk=false;
+
+function dist(la1,lo1,la2,lo2) {
+  const R=6371000, r=Math.PI/180;
+  const dLa=(la2-la1)*r, dLo=(lo2-lo1)*r;
+  const a=Math.sin(dLa/2)**2+Math.cos(la1*r)*Math.cos(la2*r)*Math.sin(dLo/2)**2;
+  return R*2*Math.atan2(Math.sqrt(a),Math.sqrt(1-a));
+}
+
+function compressPhoto(b64) {
+  return new Promise(res => {
+    const img = new Image();
+    img.onload = () => {
+      const MAX=800, c=document.createElement('canvas');
+      let w=img.width, h=img.height;
+      if(w>h){ if(w>MAX){h=h*MAX/w;w=MAX;} } else { if(h>MAX){w=w*MAX/h;h=MAX;} }
+      c.width=w; c.height=h;
+      c.getContext('2d').drawImage(img,0,0,w,h);
+      res(c.toDataURL('image/jpeg',0.75));
+    };
+    img.src = b64;
+  });
+}
+
+async function init() {
+  await liff.init({ liffId: LIFF_ID });
+  if (!liff.isLoggedIn()) { liff.login(); return; }
+  const p = await liff.getProfile();
+  uid = p.userId;
+
+  const r = await fetch(API, {
+    method:'POST', headers:{'Content-Type':'text/plain'},
+    body: JSON.stringify({ action:'getEmployee', userId:uid })
+  });
+  const d = await r.json();
+  if (!d.success) {
+    setLoc(d.message,'fail'); return;
+  }
+  firstName=d.employee.firstName; lastName=d.employee.lastName; department=d.employee.department;
+
+  checkGPS();
+}
+
+function checkGPS() {
+  if (!navigator.geolocation) { setLoc('อุปกรณ์ไม่รองรับ GPS','fail'); return; }
+  navigator.geolocation.getCurrentPosition(pos => {
+    curLat=pos.coords.latitude; curLng=pos.coords.longitude;
+    let best=null, bestDist=Infinity;
+    LOCATIONS.forEach(l => {
+      const d=dist(curLat,curLng,l.lat,l.lng);
+      if(d<bestDist){ bestDist=d; best={...l,d:Math.round(d)}; }
+    });
+    if (bestDist <= MAX_DIST) {
+      locOk=true; locName=best.name;
+      setLoc(`✅ ${best.name}\nระยะห่าง: ${best.d} เมตร — อยู่ในพื้นที่ ✓`,'ok');
+      document.getElementById('camBtn').disabled=false;
+    } else {
+      setLoc(`❌ ห่างจากสถานที่ทำงาน ${best.d} เมตร\nต้องอยู่ในรัศมี ${MAX_DIST} เมตร\n\n📍 ${best.name}`,'fail');
+    }
+  }, () => setLoc('❌ ดึงตำแหน่งไม่ได้ กรุณาอนุญาตการเข้าถึง GPS','fail'),
+  { enableHighAccuracy:true, timeout:15000, maximumAge:0 });
+}
+
+function setLoc(txt, cls) {
+  const el=document.getElementById('locBox');
+  el.textContent=txt; el.className='loc-box '+cls;
+}
+
+async function gotPhoto(e) {
+  const file=e.target.files[0]; if(!file) return;
+  const reader=new FileReader();
+  reader.onload = async ev => {
+    photoB64 = await compressPhoto(ev.target.result);
+    document.getElementById('preview').src=photoB64;
+    document.getElementById('preview').style.display='block';
+    document.getElementById('goBtn').disabled=false;
+    document.getElementById('camBtn').textContent='📷 ถ่ายรูปใหม่';
+  };
+  reader.readAsDataURL(file);
+}
+
+async function doCheckin() {
+  if (!locOk || !photoB64) return;
+  const btn=document.getElementById('goBtn');
+  btn.disabled=true; btn.textContent='⏳ กำลังบันทึก...';
+  try {
+    const r=await fetch(API,{
+      method:'POST', headers:{'Content-Type':'text/plain'},
+      body:JSON.stringify({
+        action:'checkin', userId:uid,
+        firstName, lastName, department,
+        locationName:locName, lat:curLat, lng:curLng, photo:photoB64
+      })
+    });
+    const res=await r.json();
+    if (res.success) {
+      document.getElementById('result').textContent=res.message;
+      document.getElementById('result').style.display='block';
+      btn.textContent='✅ เช็คอินสำเร็จ!';
+      setTimeout(()=>liff.closeWindow(),5000);
+    } else {
+      alert('❌ '+res.message);
+      btn.disabled=false; btn.textContent='✅ ยืนยันเช็คอิน';
+    }
+  } catch(e){
+    alert('❌ เกิดข้อผิดพลาด: '+e.message);
+    btn.disabled=false; btn.textContent='✅ ยืนยันเช็คอิน';
+  }
+}
+
+init();
+</script>
+</body>
+</html>
